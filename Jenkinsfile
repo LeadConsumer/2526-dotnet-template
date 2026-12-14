@@ -17,6 +17,130 @@ node {
         sh 'docker build -t rise-app:${BUILD_NUMBER} .'
     }
 
+    stage('Deploy staging') {
+        withCredentials([
+            string(
+                credentialsId: 'rise-db-connection',
+                variable: 'DB_CONNECTION'
+            )
+        ]) {
+            sh '''#!/bin/bash
+                set -euo pipefail
+                set +x
+
+                IMAGE="rise-app:${BUILD_NUMBER}"
+                ENV_FILE=$(mktemp)
+                STAGING_DB_CONNECTION="${DB_CONNECTION/Host=172.16.0.10/Host=rise-postgres}"
+                STAGING_DB_CONNECTION="${STAGING_DB_CONNECTION/Database=rise;/Database=rise_staging;}"
+
+                trap 'rm -f "$ENV_FILE"' EXIT
+
+                printf 'ConnectionStrings__DatabaseConnection=%s\\nASPNETCORE_ENVIRONMENT=Production\\nASPNETCORE_URLS=http://+:5000\\n' "$STAGING_DB_CONNECTION" > "$ENV_FILE"
+                chmod 600 "$ENV_FILE"
+
+                echo "Applying migrations and seed data to staging database."
+
+                docker rm -f rise-staging-migrator >/dev/null 2>&1 || true
+                docker run -d \
+                    --name rise-staging-migrator \
+                    --network rise-net \
+                    --env-file "$ENV_FILE" \
+                    -e ASPNETCORE_ENVIRONMENT=Development \
+                    "$IMAGE"
+
+                migrated=0
+                for attempt in $(seq 1 30); do
+                    if docker exec jenkins_server curl -fsS http://rise-staging-migrator:5000/ >/dev/null 2>&1; then
+                        migrated=1
+                        break
+                    fi
+                    if [ "$(docker inspect -f '{{.State.Running}}' rise-staging-migrator)" != "true" ]; then
+                        break
+                    fi
+                    sleep 2
+                done
+
+                docker logs --tail 40 rise-staging-migrator || true
+                docker rm -f rise-staging-migrator >/dev/null 2>&1 || true
+
+                if [ "$migrated" -ne 1 ]; then
+                    echo "Staging migrations or application startup failed."
+                    exit 1
+                fi
+
+                echo "Staging database initialized."
+
+                docker rm -f rise-app-staging-candidate >/dev/null 2>&1 || true
+
+                docker run -d \
+                    --name rise-app-staging-candidate \
+                    --network rise-net \
+                    -p 127.0.0.1:5002:5000 \
+                    --env-file "$ENV_FILE" \
+                    "$IMAGE"
+
+                healthy=0
+                for attempt in $(seq 1 30); do
+                    if docker exec jenkins_server curl -fsS http://rise-app-staging-candidate:5000/ >/dev/null 2>&1; then
+                        healthy=1
+                        break
+                    fi
+                    sleep 2
+                done
+
+                if [ "$healthy" -ne 1 ]; then
+                    docker logs --tail 80 rise-app-staging-candidate || true
+                    docker rm -f rise-app-staging-candidate >/dev/null 2>&1 || true
+                    echo "Staging candidate failed. Existing staging remains untouched."
+                    exit 1
+                fi
+
+                if docker container inspect rise-app-staging-previous >/dev/null 2>&1; then
+                    echo "Previous staging rollback container exists. Aborting."
+                    docker rm -f rise-app-staging-candidate >/dev/null 2>&1 || true
+                    exit 1
+                fi
+
+                docker stop rise-app-staging
+                docker rename rise-app-staging rise-app-staging-previous
+                docker rm -f rise-app-staging-candidate >/dev/null
+
+                if ! docker run -d \
+                    --name rise-app-staging \
+                    --restart unless-stopped \
+                    --network rise-net \
+                    -p 127.0.0.1:5001:5000 \
+                    --env-file "$ENV_FILE" \
+                    "$IMAGE"; then
+                    docker rename rise-app-staging-previous rise-app-staging
+                    docker start rise-app-staging
+                    echo "Could not start staging. Previous container restored."
+                    exit 1
+                fi
+
+                healthy=0
+                for attempt in $(seq 1 30); do
+                    if docker exec jenkins_server curl -fsS http://rise-app-staging:5000/ >/dev/null 2>&1; then
+                        healthy=1
+                        break
+                    fi
+                    sleep 2
+                done
+
+                if [ "$healthy" -ne 1 ]; then
+                    docker logs --tail 80 rise-app-staging || true
+                    docker rm -f rise-app-staging >/dev/null 2>&1 || true
+                    docker rename rise-app-staging-previous rise-app-staging
+                    docker start rise-app-staging
+                    echo "Staging deployment failed. Previous staging restored."
+                    exit 1
+                fi
+
+                docker rm -f rise-app-staging-previous
+                echo "Staging deployment passed its HTTP readiness check."
+            '''
+        }
+    }
     stage('Transfer image and deploy production') {
         withCredentials([
             string(
