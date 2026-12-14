@@ -1,5 +1,7 @@
 using Destructurama;
 using FastEndpoints.Swagger;
+using System.Net;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Rise.Persistence;
@@ -20,6 +22,16 @@ try
 {
     Log.Information("Starting web application");
     var builder = WebApplication.CreateBuilder(args);
+
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders =
+            ForwardedHeaders.XForwardedFor |
+            ForwardedHeaders.XForwardedProto;
+
+        options.KnownProxies.Add(IPAddress.Loopback);
+        options.KnownProxies.Add(IPAddress.Parse("172.30.0.1"));
+    });
 
     builder.Services
         .AddSerilog((_, lc) => lc.ReadFrom.Configuration(builder.Configuration) // Configuration in AppSettings.json
@@ -85,7 +97,8 @@ try
         }
     }
     // Theses middlewares are strict in order of calling!
-    app.UseHttpsRedirection()
+    app.UseForwardedHeaders()
+        .UseHttpsRedirection()
         .UseBlazorFrameworkFiles() // Blazor is also served from the API. 
         .UseStaticFiles()
         .UseDefaultExceptionHandler()
@@ -113,5 +126,3 @@ finally
 {
     Log.CloseAndFlush();
 }
-
-
