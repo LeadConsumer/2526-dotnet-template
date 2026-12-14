@@ -147,7 +147,7 @@ node {
 
                 echo "Production deployment passed its HTTP readiness check."
                 docker ps --filter name=rise-app
-                REMOTE
+REMOTE
             '''.stripIndent()
         }
     }
