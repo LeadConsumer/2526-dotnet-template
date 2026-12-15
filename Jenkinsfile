@@ -191,18 +191,21 @@ node {
                     -i "$SSH_KEY" \
                     -o IdentitiesOnly=yes \
                     -o StrictHostKeyChecking=yes \
+                    -o UserKnownHostsFile=/var/jenkins_home/.ssh/known_hosts \
                     "$SSH_TARGET" 'docker load' < "$IMAGE_ARCHIVE.gz"
 
                 scp \
                     -i "$SSH_KEY" \
                     -o IdentitiesOnly=yes \
                     -o StrictHostKeyChecking=yes \
+                    -o UserKnownHostsFile=/var/jenkins_home/.ssh/known_hosts \
                     "$ENV_FILE" "$SSH_TARGET:/home/vagrant/rise-app.env"
 
                 ssh \
                     -i "$SSH_KEY" \
                     -o IdentitiesOnly=yes \
                     -o StrictHostKeyChecking=yes \
+                    -o UserKnownHostsFile=/var/jenkins_home/.ssh/known_hosts \
                     "$SSH_TARGET" "IMAGE=rise-app:${BUILD_NUMBER} bash -s" <<'REMOTE'
                 set -euo pipefail
 
