@@ -101,8 +101,17 @@ node {
                     exit 1
                 fi
 
-                docker stop rise-app-staging
-                docker rename rise-app-staging rise-app-staging-previous
+                had_previous=0
+
+                if docker container inspect rise-app-staging >/dev/null 2>&1; then
+                    echo "Existing staging deployment found. Preserving it for rollback."
+                    docker stop rise-app-staging
+                    docker rename rise-app-staging rise-app-staging-previous
+                    had_previous=1
+                else
+                    echo "No existing staging deployment found. Performing first deployment."
+                fi
+
                 docker rm -f rise-app-staging-candidate >/dev/null
 
                 if ! docker run -d \
@@ -112,15 +121,20 @@ node {
                     -p 127.0.0.1:5001:5000 \
                     --env-file "$ENV_FILE" \
                     "$IMAGE"; then
-                    docker rename rise-app-staging-previous rise-app-staging
-                    docker start rise-app-staging
-                    echo "Could not start staging. Previous container restored."
+
+                    if [ "$had_previous" -eq 1 ]; then
+                        docker rename rise-app-staging-previous rise-app-staging
+                        docker start rise-app-staging
+                        echo "Could not start staging. Previous container restored."
+                    else
+                        echo "Could not start the first staging deployment."
+                    fi
                     exit 1
                 fi
 
                 healthy=0
                 for attempt in $(seq 1 30); do
-                    if docker exec jenkins_server curl -fsS http://rise-app-staging:5000/ >/dev/null 2>&1; then
+                    if docker exec jenkins_server curl -fsS --connect-timeout 5 --max-time 10 http://rise-app-staging:5000/ >/dev/null 2>&1; then
                         healthy=1
                         break
                     fi
@@ -130,13 +144,21 @@ node {
                 if [ "$healthy" -ne 1 ]; then
                     docker logs --tail 80 rise-app-staging || true
                     docker rm -f rise-app-staging >/dev/null 2>&1 || true
-                    docker rename rise-app-staging-previous rise-app-staging
-                    docker start rise-app-staging
-                    echo "Staging deployment failed. Previous staging restored."
+
+                    if [ "$had_previous" -eq 1 ]; then
+                        docker rename rise-app-staging-previous rise-app-staging
+                        docker start rise-app-staging
+                        echo "Staging deployment failed. Previous staging restored."
+                    else
+                        echo "First staging deployment failed. No previous deployment was available."
+                    fi
                     exit 1
                 fi
 
-                docker rm -f rise-app-staging-previous
+                if [ "$had_previous" -eq 1 ]; then
+                    docker rm -f rise-app-staging-previous
+                fi
+
                 echo "Staging deployment passed its HTTP readiness check."
             '''
         }
